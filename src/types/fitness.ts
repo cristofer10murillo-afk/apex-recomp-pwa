@@ -201,6 +201,9 @@ export interface DailyNutritionHistoryEntry {
   completedStrengthRoutineId?: string;
   completedInsanityDay?: number;
   avgHeartRate?: number;
+  maxHeartRate?: number;
+  steps?: number;
+  sleepHours?: number;
   sleepScore?: number;
 }
 

@@ -1,8 +1,9 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ArrowRight,
   Bluetooth,
+  Calendar,
   Camera,
   ChevronDown,
   ChevronRight,
@@ -48,10 +49,44 @@ import {
   parseSamsungHealthFile,
   parseSamsungHealthText,
 } from '../services/smartSyncService';
-import { ActiveTab } from '../types/fitness';
+import { getLocalISODate } from '../services/storageService';
+import { ActiveTab, DailyNutritionHistoryEntry, WatchDailyMetrics } from '../types/fitness';
 
 const WEEKDAYS_FULL = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
 const WEEKDAYS_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+
+interface DashboardWeekDay {
+  idx: number;
+  shortLabel: string;
+  isoDate: string;
+  dayNum: string;
+  isToday: boolean;
+  isFuture: boolean;
+}
+
+function getDashboardWeekDays(todayIso: string): DashboardWeekDay[] {
+  const base = new Date(`${todayIso}T12:00:00`);
+  const dow = base.getDay();
+  const mondayOffset = dow === 0 ? -6 : 1 - dow;
+  const monday = new Date(base);
+  monday.setDate(base.getDate() + mondayOffset);
+  const items: DashboardWeekDay[] = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(monday);
+    d.setDate(monday.getDate() + i);
+    const isoDate = getLocalISODate(d);
+    const idx = d.getDay();
+    items.push({
+      idx,
+      shortLabel: WEEKDAYS_SHORT[idx],
+      isoDate,
+      dayNum: String(d.getDate()).padStart(2, '0'),
+      isToday: isoDate === todayIso,
+      isFuture: isoDate > todayIso,
+    });
+  }
+  return items;
+}
 
 interface DashboardModuleProps {
   onNavigate: (tab: ActiveTab) => void;
@@ -63,11 +98,93 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
     state,
     setSelectedWeekday,
     setTrainingMode,
-    updateWatchMetrics,
+    updateWatchMetricsForDate,
     getDynamicCalorieTarget,
     toggleInsanityDayCompleted,
     updateWaterGlasses,
   } = useApp();
+
+  const todayIso = getLocalISODate();
+  const [selectedIso, setSelectedIso] = useState<string>(() => getLocalISODate());
+  const prevTodayRef = useRef<string>(todayIso);
+
+  useEffect(() => {
+    if (prevTodayRef.current !== todayIso) {
+      if (selectedIso === prevTodayRef.current) {
+        setSelectedIso(todayIso);
+      }
+      prevTodayRef.current = todayIso;
+    }
+  }, [todayIso, selectedIso]);
+
+  const weekDays = getDashboardWeekDays(todayIso);
+  const isRealToday = selectedIso === todayIso;
+  const isFutureDay = selectedIso > todayIso;
+  const isPastDay = selectedIso < todayIso;
+
+  const selectedDateObj = new Date(`${selectedIso}T12:00:00`);
+  const weekday = selectedDateObj.getDay();
+  const realTodayWeekday = new Date(`${todayIso}T12:00:00`).getDay();
+
+  const formatShortBadge = (iso: string) =>
+    new Date(`${iso}T12:00:00`).toLocaleDateString('es-ES', {
+      day: '2-digit',
+      month: 'short',
+    });
+
+  const activeDayArchive: DailyNutritionHistoryEntry = isRealToday
+    ? {
+        date: todayIso,
+        waterGlasses250ml: state.nutrition.waterGlasses250ml,
+        targetWaterGlasses: state.nutrition.targetWaterGlasses,
+        loggedMeals: state.nutrition.loggedMeals,
+        watchActiveCalories: state.watchMetrics.activeCalories,
+        trainingMode: state.nutrition.trainingMode,
+        completedStrengthRoutineId: state.nutrition.completedStrengthRoutineId,
+        completedInsanityDay: state.nutrition.completedInsanityDay,
+        avgHeartRate: state.watchMetrics.avgHeartRate,
+        maxHeartRate: state.watchMetrics.maxHeartRate,
+        steps: state.watchMetrics.steps,
+        sleepHours: state.watchMetrics.sleepHours,
+        sleepScore: state.watchMetrics.sleepScore,
+      }
+    : isFutureDay
+    ? {
+        date: selectedIso,
+        waterGlasses250ml: 0,
+        targetWaterGlasses: state.nutrition.targetWaterGlasses || 14,
+        loggedMeals: [],
+        watchActiveCalories: 0,
+      }
+    : state.nutritionHistory?.[selectedIso] || {
+        date: selectedIso,
+        waterGlasses250ml: 0,
+        targetWaterGlasses: state.nutrition.targetWaterGlasses || 14,
+        loggedMeals: [],
+        watchActiveCalories: 0,
+      };
+
+  const displayWatchMetrics: WatchDailyMetrics = isRealToday
+    ? state.watchMetrics
+    : isFutureDay
+    ? {
+        date: selectedIso,
+        avgHeartRate: 0,
+        maxHeartRate: 0,
+        activeCalories: 0,
+        steps: 0,
+        sleepHours: 0,
+        sleepScore: 0,
+      }
+    : {
+        date: selectedIso,
+        avgHeartRate: activeDayArchive.avgHeartRate ?? 0,
+        maxHeartRate: activeDayArchive.maxHeartRate ?? 0,
+        activeCalories: activeDayArchive.watchActiveCalories ?? 0,
+        steps: activeDayArchive.steps ?? 0,
+        sleepHours: activeDayArchive.sleepHours ?? 0,
+        sleepScore: activeDayArchive.sleepScore ?? 0,
+      };
 
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [pasteText, setPasteText] = useState('');
@@ -90,19 +207,36 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
     targetCalories,
     consumedCalories,
     remainingCalories,
-  } = getDynamicCalorieTarget();
+  } = getDynamicCalorieTarget(selectedIso);
 
   const isInsanityOnly = state.trainingMode === 'insanity_only';
-  const weekday = state.selectedWeekdayIndex;
-  const realTodayWeekday = new Date().getDay();
-  const isRealToday = weekday === realTodayWeekday;
   const todayRoutine = state.routines.find((r) => r.weekdayIndex === weekday);
-  const insanityDay =
-    state.insanityCalendar.find((d) => d.dayNumber === state.currentInsanityDay) ||
-    state.insanityCalendar[0];
+
+  const dayDiffFromToday = Math.round(
+    (selectedDateObj.getTime() - new Date(`${todayIso}T12:00:00`).getTime()) / 86400000
+  );
+  const matchedPastInsanity = isPastDay
+    ? (activeDayArchive.completedInsanityDay
+        ? state.insanityCalendar.find((d) => d.dayNumber === activeDayArchive.completedInsanityDay)
+        : undefined) ||
+      state.insanityCalendar.find((d) => d.completedDate === selectedIso)
+    : undefined;
+  const insanityDay = isRealToday
+    ? state.insanityCalendar.find((d) => d.dayNumber === state.currentInsanityDay) ||
+      state.insanityCalendar[0]
+    : isFutureDay
+    ? state.insanityCalendar.find(
+        (d) => d.dayNumber === Math.min(63, Math.max(1, state.currentInsanityDay + dayDiffFromToday))
+      ) || state.insanityCalendar[0]
+    : matchedPastInsanity ||
+      state.insanityCalendar.find(
+        (d) => d.dayNumber === Math.min(63, Math.max(1, state.currentInsanityDay + dayDiffFromToday))
+      ) ||
+      state.insanityCalendar[0];
+
   const latestCamry = state.camryHistory[state.camryHistory.length - 1];
 
-  const totalProteinConsumed = state.nutrition.loggedMeals.reduce((acc, m) => acc + m.proteinG, 0);
+  const totalProteinConsumed = activeDayArchive.loggedMeals.reduce((acc, m) => acc + m.proteinG, 0);
   const currentWeightKg = latestCamry?.weightKg || 83.3;
   const currentFatPct = latestCamry?.bodyFatPercent || 33.9;
   const currentLeanKg =
@@ -136,26 +270,31 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
     window.setTimeout(() => setStatusMsg(null), 7000);
   };
 
-  // Modal manual para editar métricas del Galaxy Watch 7
+  // Modal manual para editar métricas del Galaxy Watch 7 del día seleccionado
   const [showWatchModal, setShowWatchModal] = useState(false);
-  const [watchKcalInput, setWatchKcalInput] = useState(state.watchMetrics.activeCalories || 0);
-  const [watchAvgHrInput, setWatchAvgHrInput] = useState(state.watchMetrics.avgHeartRate || 0);
-  const [watchMaxHrInput, setWatchMaxHrInput] = useState(state.watchMetrics.maxHeartRate || 0);
-  const [watchSleepScoreInput, setWatchSleepScoreInput] = useState(state.watchMetrics.sleepScore || 0);
-  const [watchStepsInput, setWatchStepsInput] = useState(state.watchMetrics.steps || 0);
+  const [watchKcalInput, setWatchKcalInput] = useState(displayWatchMetrics.activeCalories || 0);
+  const [watchAvgHrInput, setWatchAvgHrInput] = useState(displayWatchMetrics.avgHeartRate || 0);
+  const [watchMaxHrInput, setWatchMaxHrInput] = useState(displayWatchMetrics.maxHeartRate || 0);
+  const [watchSleepScoreInput, setWatchSleepScoreInput] = useState(displayWatchMetrics.sleepScore || 0);
+  const [watchStepsInput, setWatchStepsInput] = useState(displayWatchMetrics.steps || 0);
 
   const openWatchModal = () => {
-    setWatchKcalInput(state.watchMetrics.activeCalories || 0);
-    setWatchAvgHrInput(state.watchMetrics.avgHeartRate || 0);
-    setWatchMaxHrInput(state.watchMetrics.maxHeartRate || 0);
-    setWatchSleepScoreInput(state.watchMetrics.sleepScore || 0);
-    setWatchStepsInput(state.watchMetrics.steps || 0);
+    if (isFutureDay) {
+      showToast('🔮 Estás en vista previa de un día futuro. Vuelve a Hoy o selecciona un día pasado para editar.');
+      return;
+    }
+    setWatchKcalInput(displayWatchMetrics.activeCalories || 0);
+    setWatchAvgHrInput(displayWatchMetrics.avgHeartRate || 0);
+    setWatchMaxHrInput(displayWatchMetrics.maxHeartRate || 0);
+    setWatchSleepScoreInput(displayWatchMetrics.sleepScore || 0);
+    setWatchStepsInput(displayWatchMetrics.steps || 0);
     setShowWatchModal(true);
   };
 
   const handleSaveWatchModal = (e: React.FormEvent) => {
     e.preventDefault();
-    updateWatchMetrics({
+    if (isFutureDay) return;
+    updateWatchMetricsForDate(selectedIso, {
       activeCalories: Math.max(0, Number(watchKcalInput) || 0),
       avgHeartRate: Math.max(0, Number(watchAvgHrInput) || 0),
       maxHeartRate: Math.max(0, Number(watchMaxHrInput) || 0),
@@ -163,16 +302,22 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
       steps: Math.max(0, Number(watchStepsInput) || 0),
     });
     setShowWatchModal(false);
-    showToast('✓ Métricas del Galaxy Watch 7 actualizadas correctamente.');
+    showToast(
+      `✓ Métricas del Galaxy Watch 7 guardadas para ${isRealToday ? 'Hoy' : formatShortBadge(selectedIso)}.`
+    );
   };
 
   const handleBleConnect = async () => {
+    if (isFutureDay) {
+      showToast('🔮 Vuelve a Hoy para conectar el sensor BLE en vivo.');
+      return;
+    }
     setIsBleScanning(true);
     try {
       const bleRes = await connectGalaxyWatch7BLE();
-      updateWatchMetrics({
+      updateWatchMetricsForDate(selectedIso, {
         avgHeartRate: bleRes.avgHeartRate,
-        maxHeartRate: Math.max(state.watchMetrics.maxHeartRate || 0, bleRes.avgHeartRate),
+        maxHeartRate: Math.max(displayWatchMetrics.maxHeartRate || 0, bleRes.avgHeartRate),
       });
       showToast(
         `✓ Sensor en vivo (${bleRes.deviceName}): ${bleRes.avgHeartRate} bpm. (Nota: Para calorías y sueño de Samsung Health, usa "Subir Captura")`
@@ -187,12 +332,19 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
   const handleWatchFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (isFutureDay) {
+      showToast('🔮 No se pueden guardar capturas en un día futuro.');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
     setIsFileReading(true);
     try {
-      const res = await parseSamsungHealthFile(file, state.watchMetrics, (msg) => setStatusMsg(msg));
+      const res = await parseSamsungHealthFile(file, displayWatchMetrics, (msg) => setStatusMsg(msg));
       if (res.fieldsDetected.length > 0 || Object.keys(res.metrics).length > 0) {
-        updateWatchMetrics(res.metrics);
-        showToast(res.summaryMessage || '✓ Métricas de Samsung Health actualizadas.');
+        updateWatchMetricsForDate(selectedIso, res.metrics);
+        showToast(
+          `${res.summaryMessage || '✓ Métricas actualizadas'} (${isRealToday ? 'Hoy' : formatShortBadge(selectedIso)}).`
+        );
       } else {
         showToast('⚠️ No se detectaron números claros en la captura. Ingresa los valores manualmente.');
       }
@@ -206,11 +358,17 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
 
   const handleApplyPasteText = () => {
     if (!pasteText.trim()) return;
-    const parsed = parseSamsungHealthText(pasteText, state.watchMetrics);
-    updateWatchMetrics(parsed);
+    if (isFutureDay) {
+      showToast('🔮 Vuelve a Hoy o selecciona un día pasado para aplicar texto de S-Health.');
+      return;
+    }
+    const parsed = parseSamsungHealthText(pasteText, displayWatchMetrics);
+    updateWatchMetricsForDate(selectedIso, parsed);
     setPasteText('');
     setShowPasteBox(false);
-    showToast('✓ Datos extraídos de Samsung Health y sincronizados en Firebase.');
+    showToast(
+      `✓ Datos extraídos de S-Health guardados en ${isRealToday ? 'Hoy' : formatShortBadge(selectedIso)}.`
+    );
   };
 
   const currentWeight = latestCamry?.weightKg ?? 83.3;
@@ -221,7 +379,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
   const visceralLevel = latestCamry?.visceralFatIndex ?? 13;
   const leanMassKg = latestCamry?.leanBodyMassKg ?? 55;
   const waterPct = latestCamry?.waterPercent ?? 48.5;
-  const waterGlasses = state.nutrition.waterGlasses250ml;
+  const waterGlasses = activeDayArchive.waterGlasses250ml;
   const insanityCompletedCount = state.insanityCalendar.filter((d) => d.completed).length;
 
   const calPct = Math.round((consumedCalories / Math.max(1, targetCalories)) * 100);
@@ -461,10 +619,20 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
       <div className="bg-[#070B14] border border-gray-800 rounded-2xl p-3.5 shadow-xl space-y-2.5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="w-2.5 h-2.5 rounded-full bg-[#10B981] animate-ping shrink-0" />
+            <span
+              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                isRealToday
+                  ? 'bg-[#10B981] animate-ping'
+                  : isPastDay
+                  ? 'bg-amber-400'
+                  : 'bg-blue-400'
+              }`}
+            />
             <span className="text-xs font-mono font-black uppercase tracking-wider text-gray-300">
-              CHRONO-DETECTOR // DÍA ACTIVO:{' '}
-              <span className="text-cyan-400 font-extrabold">{WEEKDAYS_FULL[weekday].toUpperCase()}</span>
+              CHRONO-DETECTOR //{' '}
+              <span className="text-cyan-400 font-extrabold">
+                {WEEKDAYS_FULL[weekday].toUpperCase()} ({formatShortBadge(selectedIso).toUpperCase()})
+              </span>
             </span>
             {isRealToday ? (
               <span className="text-[10px] font-mono font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
@@ -473,13 +641,35 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
             ) : (
               <button
                 type="button"
-                onClick={() => setSelectedWeekday(realTodayWeekday)}
+                onClick={() => {
+                  setSelectedIso(todayIso);
+                  setSelectedWeekday(realTodayWeekday);
+                }}
                 className="text-[10px] font-mono font-extrabold px-2.5 py-0.5 rounded-full bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 flex items-center gap-1 transition active:scale-95"
               >
                 <RotateCcw className="w-2.5 h-2.5" />
                 <span>VOLVER A HOY ({WEEKDAYS_FULL[realTodayWeekday].toUpperCase()})</span>
               </button>
             )}
+            <label
+              className="inline-flex items-center gap-1 bg-[#050811] border border-gray-700 rounded-lg px-2 py-0.5 text-[10px] font-mono text-cyan-300 cursor-pointer hover:border-cyan-500/50 transition"
+              title="Navegar a cualquier fecha en el historial"
+            >
+              <Calendar className="w-3 h-3 text-cyan-400" />
+              <input
+                type="date"
+                value={selectedIso}
+                onChange={(e) => {
+                  if (e.target.value) {
+                    setSelectedIso(e.target.value);
+                    const dow = new Date(`${e.target.value}T12:00:00`).getDay();
+                    setSelectedWeekday(dow);
+                  }
+                }}
+                aria-label="Seleccionar fecha del Dashboard"
+                className="bg-transparent text-cyan-300 font-mono text-[10px] focus:outline-none"
+              />
+            </label>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
@@ -535,21 +725,25 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
         </div>
 
         <div className="grid grid-cols-7 gap-1.5">
-          {WEEKDAYS_SHORT.map((label, idx) => {
-            const isSelected = idx === weekday;
-            const isToday = idx === realTodayWeekday;
-            const hasStrength = [1, 2, 4, 5].includes(idx);
+          {weekDays.map((d) => {
+            const isSelected = d.isoDate === selectedIso;
+            const hasStrength = [1, 2, 4, 5].includes(d.idx);
             return (
               <button
-                key={label}
-                onClick={() => setSelectedWeekday(idx)}
+                key={d.isoDate}
+                onClick={() => {
+                  setSelectedIso(d.isoDate);
+                  setSelectedWeekday(d.idx);
+                }}
                 className={`py-2 px-1 rounded-xl text-xs font-mono font-black flex flex-col items-center gap-1 transition border relative ${
                   isSelected
                     ? 'bg-gradient-to-b from-cyan-500 to-blue-600 text-white border-cyan-400 shadow-[0_0_15px_rgba(6,182,212,0.4)]'
-                    : 'bg-[#050811] text-gray-400 border-gray-800 hover:border-cyan-500/40 hover:text-white'
+                    : d.isFuture
+                    ? 'bg-[#050811] text-gray-500 border-gray-800/70 hover:border-cyan-500/40 hover:text-gray-200'
+                    : 'bg-[#050811] text-gray-300 border-gray-800 hover:border-cyan-500/40 hover:text-white'
                 }`}
               >
-                {isToday && (
+                {d.isToday && (
                   <span
                     className={`text-[8px] font-black uppercase px-1 rounded -top-2 absolute shadow-sm ${
                       isSelected
@@ -560,7 +754,9 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
                     HOY
                   </span>
                 )}
-                <span className="mt-0.5 tracking-tight">{label}</span>
+                <span className="mt-0.5 tracking-tight">
+                  {d.shortLabel} {d.dayNum}
+                </span>
                 <div className="flex items-center gap-1">
                   {!isInsanityOnly && hasStrength && (
                     <span
@@ -568,7 +764,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
                       className={`w-1.5 h-1.5 rounded-full ${isSelected ? 'bg-white' : 'bg-cyan-400'}`}
                     />
                   )}
-                  {idx !== 0 && (
+                  {d.idx !== 0 && (
                     <span
                       title="Insanity HIIT"
                       className={`w-1.5 h-1.5 rounded-full ${
@@ -581,6 +777,41 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
             );
           })}
         </div>
+
+        {isPastDay && (
+          <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <span>
+              <strong>📅 Modo Historial ({WEEKDAYS_FULL[weekday]} {formatShortBadge(selectedIso)}):</strong>{' '}
+              Estás viendo y editando los datos de este día. Cualquier cambio en agua, Watch 7 o Insanity se guarda solo en esta fecha sin afectar a Hoy.
+            </span>
+            <button
+              type="button"
+              onClick={() => onNavigate('nutrition')}
+              className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 font-bold shrink-0 self-start sm:self-center"
+            >
+              Editar Comidas en Nutrición →
+            </button>
+          </div>
+        )}
+
+        {isFutureDay && (
+          <div className="p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/35 text-[11px] text-blue-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <span>
+              <strong>🔮 Vista Previa Futura ({WEEKDAYS_FULL[weekday]} {formatShortBadge(selectedIso)}):</strong>{' '}
+              Muestra la rutina programada y metas base en reposo (0 consumido, 0 Watch). Tus datos reales de Hoy siguen intactos.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedIso(todayIso);
+                setSelectedWeekday(realTodayWeekday);
+              }}
+              className="px-2.5 py-1 rounded-lg bg-[#10B981] text-gray-950 font-extrabold shrink-0 self-start sm:self-center"
+            >
+              Volver a Hoy
+            </button>
+          </div>
+        )}
       </div>
 
       {/* MISIÓN FUERZA + INSANITY 63 DÍAS */}
@@ -737,10 +968,14 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
                   <span className="text-[9px] uppercase tracking-wider text-gray-400 block">Estado</span>
                   <span
                     className={`text-xs font-bold ${
-                      insanityDay.completed ? 'text-emerald-400' : 'text-amber-400'
+                      isFutureDay
+                        ? 'text-blue-300'
+                        : insanityDay.completed
+                        ? 'text-emerald-400'
+                        : 'text-amber-400'
                     }`}
                   >
-                    {insanityDay.completed ? '✓ HECHO' : 'PENDIENTE'}
+                    {isFutureDay ? 'PROYECTADO' : insanityDay.completed ? '✓ HECHO' : 'PENDIENTE'}
                   </span>
                 </div>
                 <div className="bg-[#050811] border border-gray-800 rounded-xl p-2 text-center">
@@ -776,15 +1011,30 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
 
           <div className="mt-4 flex items-center gap-2">
             <button
-              onClick={() => toggleInsanityDayCompleted(insanityDay.dayNumber)}
-              className={`flex-1 py-2.5 px-3 rounded-xl font-mono font-black text-xs flex items-center justify-center gap-1.5 transition active:scale-95 uppercase tracking-wider ${
-                insanityDay.completed
-                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-[0_0_12px_rgba(16,185,129,0.2)]'
-                  : 'bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-gray-950 font-black shadow-[0_0_15px_rgba(245,158,11,0.3)]'
+              type="button"
+              disabled={isFutureDay}
+              onClick={() =>
+                toggleInsanityDayCompleted(
+                  insanityDay.dayNumber,
+                  isRealToday ? undefined : selectedIso
+                )
+              }
+              className={`flex-1 py-2.5 px-3 rounded-xl font-mono font-black text-xs flex items-center justify-center gap-1.5 transition uppercase tracking-wider ${
+                isFutureDay
+                  ? 'bg-gray-800/70 text-gray-500 border border-gray-700 cursor-not-allowed'
+                  : insanityDay.completed
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-[0_0_12px_rgba(16,185,129,0.2)] active:scale-95'
+                  : 'bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-gray-950 font-black shadow-[0_0_15px_rgba(245,158,11,0.3)] active:scale-95'
               }`}
             >
               <CircleCheck className="w-4 h-4" />
-              <span>{insanityDay.completed ? 'Completado ✓' : 'Marcar Hecho'}</span>
+              <span>
+                {isFutureDay
+                  ? 'Día Futuro'
+                  : insanityDay.completed
+                  ? 'Completado ✓'
+                  : 'Marcar Hecho'}
+              </span>
             </button>
             <button
               onClick={() => onNavigate('insanity')}
@@ -864,15 +1114,17 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => updateWaterGlasses(-1)}
-                className="w-5 h-5 rounded bg-gray-800 text-gray-300 hover:text-white flex items-center justify-center font-mono font-bold"
+                disabled={isFutureDay}
+                onClick={() => updateWaterGlasses(-1, isRealToday ? undefined : selectedIso)}
+                className="w-5 h-5 rounded bg-gray-800 text-gray-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center font-mono font-bold"
               >
                 -
               </button>
               <button
                 type="button"
-                onClick={() => updateWaterGlasses(1)}
-                className="w-5 h-5 rounded bg-blue-500/30 text-blue-300 hover:text-white flex items-center justify-center font-mono font-bold"
+                disabled={isFutureDay}
+                onClick={() => updateWaterGlasses(1, isRealToday ? undefined : selectedIso)}
+                className="w-5 h-5 rounded bg-blue-500/30 text-blue-300 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center font-mono font-bold"
               >
                 +
               </button>
@@ -915,7 +1167,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
               <span className="text-white font-bold">{targetProteinG} g/día (Masa Magra)</span>
             </div>
             <div className="flex items-center justify-between text-gray-400">
-              <span>Consumido Hoy:</span>
+              <span>Consumido {isRealToday ? 'Hoy' : formatShortBadge(selectedIso)}:</span>
               <span className="text-emerald-400 font-bold">
                 {totalProteinConsumed} g ({Math.round((totalProteinConsumed / targetProteinG) * 100)}%)
               </span>
@@ -967,7 +1219,11 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
               </svg>
               <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
                 <span className="text-[9px] uppercase tracking-widest text-gray-400 font-mono font-bold">
-                  META HOY
+                  {isRealToday
+                    ? 'META HOY'
+                    : isFutureDay
+                    ? 'PROYECCIÓN'
+                    : formatShortBadge(selectedIso).toUpperCase()}
                 </span>
                 <span className="text-2xl font-black text-white font-mono">{targetCalories}</span>
                 <span className="text-[10px] text-emerald-400 font-mono font-bold">KCAL TOTAL</span>
@@ -1112,44 +1368,56 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
 
                 <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px]">
                   <button
+                    type="button"
+                    disabled={isFutureDay}
                     onClick={() => {
-                      updateWatchMetrics({
+                      updateWatchMetricsForDate(selectedIso, {
                         avgHeartRate: 164,
                         maxHeartRate: 189,
                         activeCalories: 920,
                         steps: 12500,
                       });
-                      showToast('✓ Perfil "Doble Impacto (+920 kcal)" cargado.');
+                      showToast(
+                        `✓ Perfil "Doble Impacto (+920 kcal)" guardado en ${isRealToday ? 'Hoy' : formatShortBadge(selectedIso)}.`
+                      );
                     }}
-                    className="py-1.5 px-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 font-bold transition truncate"
+                    className="py-1.5 px-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-40 border border-amber-500/30 text-amber-300 font-bold transition truncate"
                   >
                     🔥 Doble Impacto
                   </button>
                   <button
+                    type="button"
+                    disabled={isFutureDay}
                     onClick={() => {
-                      updateWatchMetrics({
+                      updateWatchMetricsForDate(selectedIso, {
                         avgHeartRate: 156,
                         maxHeartRate: 182,
                         activeCalories: 690,
                         steps: 10800,
                       });
-                      showToast('✓ Perfil "Fuerza / HIIT (+690 kcal)" cargado.');
+                      showToast(
+                        `✓ Perfil "Fuerza / HIIT (+690 kcal)" guardado en ${isRealToday ? 'Hoy' : formatShortBadge(selectedIso)}.`
+                      );
                     }}
-                    className="py-1.5 px-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 font-bold transition truncate"
+                    className="py-1.5 px-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 disabled:opacity-40 border border-cyan-500/30 text-cyan-300 font-bold transition truncate"
                   >
                     🏋️ Entreno Normal
                   </button>
                   <button
+                    type="button"
+                    disabled={isFutureDay}
                     onClick={() => {
-                      updateWatchMetrics({
+                      updateWatchMetricsForDate(selectedIso, {
                         avgHeartRate: 128,
                         maxHeartRate: 152,
                         activeCalories: 410,
                         steps: 8500,
                       });
-                      showToast('✓ Perfil "Recovery (+410 kcal)" cargado.');
+                      showToast(
+                        `✓ Perfil "Recovery (+410 kcal)" guardado en ${isRealToday ? 'Hoy' : formatShortBadge(selectedIso)}.`
+                      );
                     }}
-                    className="py-1.5 px-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-bold transition truncate"
+                    className="py-1.5 px-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 border border-emerald-500/30 text-emerald-300 font-bold transition truncate"
                   >
                     🧘 Recovery
                   </button>
@@ -1209,10 +1477,10 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
                   <HeartPulse className="w-3 h-3" /> FC Media
                 </span>
                 <span className="text-base font-black text-white block text-center leading-tight mt-0.5">
-                  {state.watchMetrics.avgHeartRate}
+                  {displayWatchMetrics.avgHeartRate}
                 </span>
                 <span className="text-[8px] text-gray-400 block text-center">
-                  bpm (Máx {state.watchMetrics.maxHeartRate})
+                  bpm (Máx {displayWatchMetrics.maxHeartRate})
                 </span>
               </button>
               <button
@@ -1225,7 +1493,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
                   <Flame className="w-3 h-3" /> Kcal Activas
                 </span>
                 <span className="text-base font-black text-amber-400 block text-center leading-tight mt-0.5">
-                  {state.watchMetrics.activeCalories}
+                  {displayWatchMetrics.activeCalories}
                 </span>
                 <span className="text-[8px] text-gray-400 block text-center">quemadas</span>
               </button>
@@ -1239,7 +1507,7 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
                   <Moon className="w-3 h-3" /> Sueño
                 </span>
                 <span className="text-base font-black text-white block text-center leading-tight mt-0.5">
-                  {state.watchMetrics.sleepScore}
+                  {displayWatchMetrics.sleepScore}
                 </span>
                 <span className="text-[8px] text-gray-400 block text-center">/100 score</span>
               </button>
@@ -1253,9 +1521,11 @@ export const DashboardModule: React.FC<DashboardModuleProps> = ({ onNavigate, on
                   <Footprints className="w-3 h-3" /> Pasos
                 </span>
                 <span className="text-base font-black text-white block text-center leading-tight mt-0.5">
-                  {state.watchMetrics.steps}
+                  {displayWatchMetrics.steps}
                 </span>
-                <span className="text-[8px] text-gray-400 block text-center">pasos hoy</span>
+                <span className="text-[8px] text-gray-400 block text-center">
+                  {isRealToday ? 'pasos hoy' : formatShortBadge(selectedIso)}
+                </span>
               </button>
             </div>
           </div>

@@ -94,6 +94,9 @@ export function sanitizeAppState(raw: unknown): AppState {
           completedInsanityDay:
             typeof entry.completedInsanityDay === 'number' ? entry.completedInsanityDay : undefined,
           avgHeartRate: typeof entry.avgHeartRate === 'number' ? entry.avgHeartRate : undefined,
+          maxHeartRate: typeof entry.maxHeartRate === 'number' ? entry.maxHeartRate : undefined,
+          steps: typeof entry.steps === 'number' ? entry.steps : undefined,
+          sleepHours: typeof entry.sleepHours === 'number' ? entry.sleepHours : undefined,
           sleepScore: typeof entry.sleepScore === 'number' ? entry.sleepScore : undefined,
         };
       }
@@ -126,6 +129,11 @@ export function sanitizeAppState(raw: unknown): AppState {
       completedInsanityDay: parsed.nutrition.completedInsanityDay,
       avgHeartRate:
         parsed.watchMetrics?.date === oldDate ? parsed.watchMetrics.avgHeartRate : undefined,
+      maxHeartRate:
+        parsed.watchMetrics?.date === oldDate ? parsed.watchMetrics.maxHeartRate : undefined,
+      steps: parsed.watchMetrics?.date === oldDate ? parsed.watchMetrics.steps : undefined,
+      sleepHours:
+        parsed.watchMetrics?.date === oldDate ? parsed.watchMetrics.sleepHours : undefined,
       sleepScore:
         parsed.watchMetrics?.date === oldDate ? parsed.watchMetrics.sleepScore : undefined,
     };
@@ -135,18 +143,34 @@ export function sanitizeAppState(raw: unknown): AppState {
     isWatchNewDay &&
     parsed.watchMetrics?.date &&
     parsed.watchMetrics.date !== '2026-10-29' &&
-    (parsed.watchMetrics.activeCalories ?? 0) > 0
+    ((parsed.watchMetrics.activeCalories ?? 0) > 0 || (parsed.watchMetrics.steps ?? 0) > 0)
   ) {
     const oldWatchDate = parsed.watchMetrics.date;
     const existing = historyMap[oldWatchDate];
     historyMap[oldWatchDate] = existing
-      ? { ...existing, watchActiveCalories: parsed.watchMetrics.activeCalories }
+      ? {
+          ...existing,
+          watchActiveCalories:
+            (parsed.watchMetrics.activeCalories ?? 0) > 0
+              ? parsed.watchMetrics.activeCalories
+              : existing.watchActiveCalories,
+          avgHeartRate: parsed.watchMetrics.avgHeartRate || existing.avgHeartRate,
+          maxHeartRate: parsed.watchMetrics.maxHeartRate || existing.maxHeartRate,
+          steps: parsed.watchMetrics.steps || existing.steps,
+          sleepHours: parsed.watchMetrics.sleepHours || existing.sleepHours,
+          sleepScore: parsed.watchMetrics.sleepScore || existing.sleepScore,
+        }
       : {
           date: oldWatchDate,
           waterGlasses250ml: 0,
           targetWaterGlasses: parsed.nutrition?.targetWaterGlasses ?? 14,
           loggedMeals: [],
           watchActiveCalories: parsed.watchMetrics.activeCalories,
+          avgHeartRate: parsed.watchMetrics.avgHeartRate,
+          maxHeartRate: parsed.watchMetrics.maxHeartRate,
+          steps: parsed.watchMetrics.steps,
+          sleepHours: parsed.watchMetrics.sleepHours,
+          sleepScore: parsed.watchMetrics.sleepScore,
         };
   }
 
@@ -167,18 +191,35 @@ export function sanitizeAppState(raw: unknown): AppState {
         : DEFAULT_PROFILE_FALLBACK.geminiApiKey,
   };
 
+  const baseInsanityDay =
+    typeof parsed.currentInsanityDay === 'number' &&
+    parsed.currentInsanityDay >= 1 &&
+    parsed.currentInsanityDay <= 63
+      ? parsed.currentInsanityDay
+      : INITIAL_APP_STATE.currentInsanityDay;
+
+  const resolvedCalendar =
+    Array.isArray(parsed.insanityCalendar) && parsed.insanityCalendar.length > 0
+      ? parsed.insanityCalendar
+      : INITIAL_APP_STATE.insanityCalendar;
+
+  const activeInsanityEntry = resolvedCalendar.find((d) => d.dayNumber === baseInsanityDay);
+  const shouldAdvanceInsanityForNewDay = Boolean(
+    activeInsanityEntry?.completed &&
+      ((activeInsanityEntry.completedDate && activeInsanityEntry.completedDate < todayStr) ||
+        (isNutritionNewDay && parsed.nutrition?.completedInsanityDay === baseInsanityDay))
+  );
+  const resolvedCurrentInsanityDay = shouldAdvanceInsanityForNewDay
+    ? Math.min(63, baseInsanityDay + 1)
+    : baseInsanityDay;
+
   return {
     ...INITIAL_APP_STATE,
     ...parsed,
     selectedWeekdayIndex: new Date().getDay(),
     trainingMode: parsed.trainingMode === 'hybrid' ? 'hybrid' : 'insanity_only',
     userProfile: mergedProfile,
-    currentInsanityDay:
-      typeof parsed.currentInsanityDay === 'number' &&
-      parsed.currentInsanityDay >= 1 &&
-      parsed.currentInsanityDay <= 63
-        ? parsed.currentInsanityDay
-        : INITIAL_APP_STATE.currentInsanityDay,
+    currentInsanityDay: resolvedCurrentInsanityDay,
     hardwareInventory:
       Array.isArray(parsed.hardwareInventory) && parsed.hardwareInventory.length > 0
         ? parsed.hardwareInventory

@@ -63,6 +63,7 @@ interface AppContextValue {
   setCurrentInsanityDay: (dayNumber: number) => void;
   updateUserProfile: (partial: Partial<UserProfileState>) => void;
   updateWatchMetrics: (partial: Partial<WatchDailyMetrics>) => void;
+  updateWatchMetricsForDate: (isoDate: string, partial: Partial<WatchDailyMetrics>) => void;
   toggleExerciseSet: (routineId: string, exerciseId: string, setNumber: number) => void;
   updateExerciseSetValues: (
     routineId: string,
@@ -72,8 +73,12 @@ interface AppContextValue {
     value: number
   ) => void;
   saveWorkoutSessionVolume: (routineId: string) => void;
-  toggleInsanityDayCompleted: (dayNumber: number) => void;
-  completeInsanityDayWithMetrics: (dayNumber: number, metrics: InsanityCompletionMetrics) => void;
+  toggleInsanityDayCompleted: (dayNumber: number, targetDate?: string) => void;
+  completeInsanityDayWithMetrics: (
+    dayNumber: number,
+    metrics: InsanityCompletionMetrics,
+    targetDate?: string
+  ) => void;
   updateFitTestResult: (testNumber: number, key: FitTestExerciseKey, reps: number) => void;
   addCamryRecord: (record: Omit<CamryBiometricRecord, 'id'>) => void;
   QuickAddMeal: (preset: QuickMealPreset, targetDate?: string) => void;
@@ -88,7 +93,7 @@ interface AppContextValue {
   updateFirebaseConfig: (cfg: FirebaseCloudConfig) => void;
   evaluateDoubleProgression: (exercise: ExerciseItem) => DoubleProgressionResult;
   getAsymmetryAnalysis: () => AsymmetryReport[];
-  getDynamicCalorieTarget: () => DynamicCalorieTarget;
+  getDynamicCalorieTarget: (targetDate?: string) => DynamicCalorieTarget;
   setCoachChatHistory: (messages: CoachChatMessage[]) => void;
 }
 
@@ -234,10 +239,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 completedInsanityDay: prev.nutrition.completedInsanityDay,
                 avgHeartRate:
                   prev.watchMetrics.date === oldDate ? prev.watchMetrics.avgHeartRate : undefined,
+                maxHeartRate:
+                  prev.watchMetrics.date === oldDate ? prev.watchMetrics.maxHeartRate : undefined,
+                steps: prev.watchMetrics.date === oldDate ? prev.watchMetrics.steps : undefined,
+                sleepHours:
+                  prev.watchMetrics.date === oldDate ? prev.watchMetrics.sleepHours : undefined,
                 sleepScore:
                   prev.watchMetrics.date === oldDate ? prev.watchMetrics.sleepScore : undefined,
               },
             };
+          }
+          // Advance Insanity day only when the real calendar day rolls over and the active day was completed
+          const activeInsanityDayObj = prev.insanityCalendar.find(
+            (d) => d.dayNumber === prev.currentInsanityDay
+          );
+          const wasActiveInsanityCompletedEarlier = Boolean(
+            activeInsanityDayObj?.completed &&
+              ((activeInsanityDayObj.completedDate &&
+                activeInsanityDayObj.completedDate < todayIso) ||
+                (prev.nutrition.completedInsanityDay === prev.currentInsanityDay &&
+                  prev.nutrition.date < todayIso))
+          );
+          if (wasActiveInsanityCompletedEarlier) {
+            next.currentInsanityDay = Math.min(63, prev.currentInsanityDay + 1);
           }
           next.nutrition = {
             ...prev.nutrition,
@@ -255,7 +279,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (
             prev.watchMetrics.date &&
             prev.watchMetrics.date !== '2026-10-29' &&
-            prev.watchMetrics.activeCalories > 0
+            (prev.watchMetrics.activeCalories > 0 || prev.watchMetrics.steps > 0)
           ) {
             const oldWatchDate = prev.watchMetrics.date;
             const histBase = next.nutritionHistory || prev.nutritionHistory || {};
@@ -263,13 +287,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             next.nutritionHistory = {
               ...histBase,
               [oldWatchDate]: existing
-                ? { ...existing, watchActiveCalories: prev.watchMetrics.activeCalories }
+                ? {
+                    ...existing,
+                    watchActiveCalories:
+                      prev.watchMetrics.activeCalories > 0
+                        ? prev.watchMetrics.activeCalories
+                        : existing.watchActiveCalories,
+                    avgHeartRate: prev.watchMetrics.avgHeartRate || existing.avgHeartRate,
+                    maxHeartRate: prev.watchMetrics.maxHeartRate || existing.maxHeartRate,
+                    steps: prev.watchMetrics.steps || existing.steps,
+                    sleepHours: prev.watchMetrics.sleepHours || existing.sleepHours,
+                    sleepScore: prev.watchMetrics.sleepScore || existing.sleepScore,
+                  }
                 : {
                     date: oldWatchDate,
                     waterGlasses250ml: 0,
                     targetWaterGlasses: prev.nutrition.targetWaterGlasses || 14,
                     loggedMeals: [],
                     watchActiveCalories: prev.watchMetrics.activeCalories,
+                    avgHeartRate: prev.watchMetrics.avgHeartRate,
+                    maxHeartRate: prev.watchMetrics.maxHeartRate,
+                    steps: prev.watchMetrics.steps,
+                    sleepHours: prev.watchMetrics.sleepHours,
+                    sleepScore: prev.watchMetrics.sleepScore,
                   },
             };
           }
@@ -560,33 +600,67 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  const toggleInsanityDayCompleted = (dayNumber: number) => {
+  const toggleInsanityDayCompleted = (dayNumber: number, targetDate?: string) => {
+    const todayIso = getLocalISODate();
+    const resolvedDate =
+      targetDate && /^\d{4}-\d{2}-\d{2}$/.test(targetDate) && targetDate < todayIso
+        ? targetDate
+        : todayIso;
+
     commitStateChange((prev) => {
       const targetDay = prev.insanityCalendar.find((d) => d.dayNumber === dayNumber);
       const nextCompleted = targetDay ? !targetDay.completed : true;
+      const updatedCalendar = prev.insanityCalendar.map((day) =>
+        day.dayNumber === dayNumber
+          ? {
+              ...day,
+              completed: !day.completed,
+              completedDate: day.completed ? undefined : resolvedDate,
+              avgHr: day.completed ? undefined : prev.watchMetrics.avgHeartRate || 158,
+              caloriesBurned: day.completed
+                ? undefined
+                : Math.round(day.durationMin * 11.5),
+            }
+          : day
+      );
+
+      if (resolvedDate === todayIso) {
+        return {
+          ...prev,
+          insanityCalendar: updatedCalendar,
+          nutrition: {
+            ...prev.nutrition,
+            trainingMode: prev.trainingMode,
+            completedInsanityDay: nextCompleted
+              ? dayNumber
+              : prev.nutrition.completedInsanityDay === dayNumber
+              ? undefined
+              : prev.nutrition.completedInsanityDay,
+          },
+        };
+      }
+
+      const histMap = prev.nutritionHistory || {};
+      const existingHist: DailyNutritionHistoryEntry = histMap[resolvedDate] || {
+        date: resolvedDate,
+        waterGlasses250ml: 0,
+        targetWaterGlasses: prev.nutrition.targetWaterGlasses || 14,
+        loggedMeals: [],
+        watchActiveCalories: 0,
+      };
       return {
         ...prev,
-        insanityCalendar: prev.insanityCalendar.map((day) =>
-          day.dayNumber === dayNumber
-            ? {
-                ...day,
-                completed: !day.completed,
-                completedDate: day.completed ? undefined : getLocalISODate(),
-                avgHr: day.completed ? undefined : prev.watchMetrics.avgHeartRate || 158,
-                caloriesBurned: day.completed
-                  ? undefined
-                  : Math.round(day.durationMin * 11.5),
-              }
-            : day
-        ),
-        nutrition: {
-          ...prev.nutrition,
-          trainingMode: prev.trainingMode,
-          completedInsanityDay: nextCompleted
-            ? dayNumber
-            : prev.nutrition.completedInsanityDay === dayNumber
-            ? undefined
-            : prev.nutrition.completedInsanityDay,
+        insanityCalendar: updatedCalendar,
+        nutritionHistory: {
+          ...histMap,
+          [resolvedDate]: {
+            ...existingHist,
+            completedInsanityDay: nextCompleted
+              ? dayNumber
+              : existingHist.completedInsanityDay === dayNumber
+              ? undefined
+              : existingHist.completedInsanityDay,
+          },
         },
       };
     });
@@ -594,52 +668,93 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const completeInsanityDayWithMetrics = (
     dayNumber: number,
-    metrics: InsanityCompletionMetrics
+    metrics: InsanityCompletionMetrics,
+    targetDate?: string
   ) => {
     commitStateChange((prev) => {
       const todayIso = getLocalISODate();
+      const resolvedDate =
+        targetDate && /^\d{4}-\d{2}-\d{2}$/.test(targetDate) && targetDate < todayIso
+          ? targetDate
+          : todayIso;
+      const isToday = resolvedDate === todayIso;
       const effectiveMode =
         metrics.watchSyncMode ?? (metrics.syncToWatchToday === false ? 'none' : 'replace');
 
-      let updatedWatch = prev.watchMetrics;
-      if (effectiveMode !== 'none') {
-        const nextActiveCalories =
-          effectiveMode === 'add'
-            ? Math.max(0, prev.watchMetrics.activeCalories || 0) +
-              Math.max(0, Math.round(metrics.caloriesBurned))
-            : Math.max(0, Math.round(metrics.caloriesBurned));
-        updatedWatch = {
-          ...prev.watchMetrics,
-          date: todayIso,
-          activeCalories: nextActiveCalories,
-          avgHeartRate: metrics.avgHr > 0 ? metrics.avgHr : prev.watchMetrics.avgHeartRate,
-          maxHeartRate: Math.max(
-            prev.watchMetrics.maxHeartRate,
-            metrics.avgHr > 0 ? Math.round(metrics.avgHr * 1.15) : 0
-          ),
+      const updatedCalendar = prev.insanityCalendar.map((day) =>
+        day.dayNumber === dayNumber
+          ? {
+              ...day,
+              completed: true,
+              completedDate: resolvedDate,
+              durationMin: metrics.durationMin > 0 ? metrics.durationMin : day.durationMin,
+              caloriesBurned: metrics.caloriesBurned,
+              avgHr: metrics.avgHr,
+            }
+          : day
+      );
+
+      if (isToday) {
+        let updatedWatch = prev.watchMetrics;
+        if (effectiveMode !== 'none') {
+          const nextActiveCalories =
+            effectiveMode === 'add'
+              ? Math.max(0, prev.watchMetrics.activeCalories || 0) +
+                Math.max(0, Math.round(metrics.caloriesBurned))
+              : Math.max(0, Math.round(metrics.caloriesBurned));
+          updatedWatch = {
+            ...prev.watchMetrics,
+            date: todayIso,
+            activeCalories: nextActiveCalories,
+            avgHeartRate: metrics.avgHr > 0 ? metrics.avgHr : prev.watchMetrics.avgHeartRate,
+            maxHeartRate: Math.max(
+              prev.watchMetrics.maxHeartRate,
+              metrics.avgHr > 0 ? Math.round(metrics.avgHr * 1.15) : 0
+            ),
+          };
+        }
+
+        // Keep currentInsanityDay on today's session so Dashboard shows "✓ HECHO" until the real calendar day changes
+        return {
+          ...prev,
+          watchMetrics: updatedWatch,
+          insanityCalendar: updatedCalendar,
+          nutrition: {
+            ...prev.nutrition,
+            trainingMode: prev.trainingMode,
+            completedInsanityDay: dayNumber,
+          },
         };
       }
 
+      // Past-day completion: isolate changes to nutritionHistory[resolvedDate] without touching Today
+      const histMap = prev.nutritionHistory || {};
+      const existingHist: DailyNutritionHistoryEntry = histMap[resolvedDate] || {
+        date: resolvedDate,
+        waterGlasses250ml: 0,
+        targetWaterGlasses: prev.nutrition.targetWaterGlasses || 14,
+        loggedMeals: [],
+        watchActiveCalories: 0,
+      };
+      const prevHistWatch = existingHist.watchActiveCalories || 0;
+      const nextHistWatch =
+        effectiveMode === 'none'
+          ? prevHistWatch
+          : effectiveMode === 'add'
+          ? Math.max(0, prevHistWatch) + Math.max(0, Math.round(metrics.caloriesBurned))
+          : Math.max(0, Math.round(metrics.caloriesBurned));
+
       return {
         ...prev,
-        currentInsanityDay: Math.min(63, Math.max(prev.currentInsanityDay, dayNumber + 1)),
-        watchMetrics: updatedWatch,
-        insanityCalendar: prev.insanityCalendar.map((day) =>
-          day.dayNumber === dayNumber
-            ? {
-                ...day,
-                completed: true,
-                completedDate: todayIso,
-                durationMin: metrics.durationMin > 0 ? metrics.durationMin : day.durationMin,
-                caloriesBurned: metrics.caloriesBurned,
-                avgHr: metrics.avgHr,
-              }
-            : day
-        ),
-        nutrition: {
-          ...prev.nutrition,
-          trainingMode: prev.trainingMode,
-          completedInsanityDay: dayNumber,
+        insanityCalendar: updatedCalendar,
+        nutritionHistory: {
+          ...histMap,
+          [resolvedDate]: {
+            ...existingHist,
+            watchActiveCalories: nextHistWatch,
+            avgHeartRate: metrics.avgHr > 0 ? metrics.avgHr : existingHist.avgHeartRate,
+            completedInsanityDay: dayNumber,
+          },
         },
       };
     });
@@ -799,6 +914,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }));
   };
 
+  const updateWatchMetricsForDate = (isoDate: string, partial: Partial<WatchDailyMetrics>) => {
+    const todayIso = getLocalISODate();
+    if (!isoDate || isoDate === todayIso) {
+      updateWatchMetrics(partial);
+      return;
+    }
+    if (isoDate > todayIso) {
+      return;
+    }
+    mutateNutritionForDate(isoDate, (entry) => ({
+      ...entry,
+      watchActiveCalories:
+        partial.activeCalories !== undefined
+          ? Math.max(0, Math.round(partial.activeCalories))
+          : entry.watchActiveCalories,
+      avgHeartRate:
+        partial.avgHeartRate !== undefined
+          ? Math.max(0, Math.round(partial.avgHeartRate))
+          : entry.avgHeartRate,
+      maxHeartRate:
+        partial.maxHeartRate !== undefined
+          ? Math.max(0, Math.round(partial.maxHeartRate))
+          : entry.maxHeartRate,
+      steps:
+        partial.steps !== undefined ? Math.max(0, Math.round(partial.steps)) : entry.steps,
+      sleepHours:
+        partial.sleepHours !== undefined ? Math.max(0, partial.sleepHours) : entry.sleepHours,
+      sleepScore:
+        partial.sleepScore !== undefined
+          ? Math.min(100, Math.max(0, Math.round(partial.sleepScore)))
+          : entry.sleepScore,
+    }));
+  };
+
   const replaceFullState = (newState: AppState) => {
     commitStateChange(sanitizeAppState(newState));
   };
@@ -917,16 +1066,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ];
   };
 
-  const getDynamicCalorieTarget = (): DynamicCalorieTarget => {
+  const getDynamicCalorieTarget = (targetDate?: string): DynamicCalorieTarget => {
     const latest = state.camryHistory[state.camryHistory.length - 1] || INITIAL_APP_STATE.camryHistory[0];
     const bmr = latest.bmrKcal;
     const neatBasal = Math.round(bmr * 0.1);
-    const activeCalories = state.watchMetrics.activeCalories || 0;
+    const todayIso = getLocalISODate();
+    const isToday = !targetDate || targetDate === todayIso;
+    const isFuture = Boolean(targetDate && targetDate > todayIso);
+
+    const activeCalories = isToday
+      ? state.watchMetrics.activeCalories || 0
+      : isFuture
+      ? 0
+      : state.nutritionHistory?.[targetDate!]?.watchActiveCalories ?? 0;
+
     const deficit = state.userProfile?.dailyDeficitKcal ?? 300;
     const rawTarget = bmr + neatBasal + activeCalories - deficit;
     const isFloored = rawTarget < 1500;
     const targetCalories = Math.max(1500, rawTarget);
-    const consumedCalories = state.nutrition.loggedMeals.reduce((acc, m) => acc + m.calories, 0);
+
+    const mealsForDate = isToday
+      ? state.nutrition.loggedMeals
+      : isFuture
+      ? []
+      : state.nutritionHistory?.[targetDate!]?.loggedMeals ?? [];
+    const consumedCalories = mealsForDate.reduce((acc, m) => acc + m.calories, 0);
     const remainingCalories = targetCalories - consumedCalories;
 
     return {
@@ -965,6 +1129,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setCurrentInsanityDay,
         updateUserProfile,
         updateWatchMetrics,
+        updateWatchMetricsForDate,
         toggleExerciseSet,
         updateExerciseSetValues,
         saveWorkoutSessionVolume,
