@@ -1,4 +1,4 @@
-const CACHE_NAME = 'apex-recomp-v18-netlify-ai-gateway';
+const CACHE_NAME = 'apex-recomp-v19-capture-compression';
 const SHARE_DB_NAME = 'ApexSharedInbox';
 const SHARE_STORE_NAME = 'pending';
 

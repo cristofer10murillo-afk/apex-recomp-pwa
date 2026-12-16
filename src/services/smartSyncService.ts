@@ -4,7 +4,7 @@ import {
   SamsungHealthImportResult,
   WatchDailyMetrics,
 } from '../types/fitness';
-import { callGeminiVisionJSON, getEffectiveGeminiKey } from './aiService';
+import { callGeminiVisionJSON, compressImageFileToBase64, getEffectiveGeminiKey } from './aiService';
 import { getLocalISODate } from './storageService';
 
 declare global {
@@ -517,6 +517,18 @@ async function preprocessSamsungCaptureForOcr(file: File): Promise<string | File
   }
 }
 
+function toPositiveNum(val: unknown): number | undefined {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) && val > 0 ? val : undefined;
+  }
+  if (typeof val === 'string') {
+    const cleaned = val.replace(/,/g, '').replace(/[^\d.]/g, '');
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  }
+  return undefined;
+}
+
 export async function parseSamsungHealthFile(
   file: File,
   prevWatch: WatchDailyMetrics,
@@ -549,9 +561,9 @@ export async function parseSamsungHealthFile(
 
   const apiKey = getEffectiveGeminiKey();
   if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-    onProgress?.('Analizando captura con Google Gemini Vision IA...');
+    onProgress?.('Optimizando y analizando captura con Gemini Vision IA...');
     try {
-      const { base64, mimeType } = await fileToBase64(file);
+      const { base64, mimeType } = await compressImageFileToBase64(file, 1280);
       const rawJson = await callGeminiVisionJSON(
         apiKey,
         `Analiza esta captura de pantalla de Samsung Health / Galaxy Watch de Cristopher.
@@ -600,34 +612,23 @@ Devuelve ÚNICAMENTE un objeto JSON válido con esta estructura (sin formato mar
           sleepHours?: number;
           summary?: string;
         };
-        const durationMin =
-          typeof parsed.durationMinutes === 'number' && parsed.durationMinutes > 0
-            ? Math.round(parsed.durationMinutes)
-            : undefined;
-        const activeCalories =
-          typeof parsed.activeCalories === 'number' && parsed.activeCalories > 0
-            ? Math.round(parsed.activeCalories)
-            : undefined;
-        const avgHeartRate =
-          typeof parsed.avgHeartRate === 'number' && parsed.avgHeartRate > 0
-            ? Math.round(parsed.avgHeartRate)
-            : undefined;
-        const maxHeartRate =
-          typeof parsed.maxHeartRate === 'number' && parsed.maxHeartRate > 0
-            ? Math.round(parsed.maxHeartRate)
-            : undefined;
-        const steps =
-          typeof parsed.steps === 'number' && parsed.steps > 0
-            ? Math.round(parsed.steps)
-            : undefined;
+        const rawDuration = toPositiveNum(parsed.durationMinutes);
+        const rawActiveCal = toPositiveNum(parsed.activeCalories);
+        const rawAvgHr = toPositiveNum(parsed.avgHeartRate);
+        const rawMaxHr = toPositiveNum(parsed.maxHeartRate);
+        const rawSteps = toPositiveNum(parsed.steps);
+        const rawSleepScore = toPositiveNum(parsed.sleepScore);
+        const rawSleepHours = toPositiveNum(parsed.sleepHours);
+
+        const durationMin = rawDuration !== undefined ? Math.round(rawDuration) : undefined;
+        const activeCalories = rawActiveCal !== undefined ? Math.round(rawActiveCal) : undefined;
+        const avgHeartRate = rawAvgHr !== undefined ? Math.round(rawAvgHr) : undefined;
+        const maxHeartRate = rawMaxHr !== undefined ? Math.round(rawMaxHr) : undefined;
+        const steps = rawSteps !== undefined ? Math.round(rawSteps) : undefined;
         const sleepScore =
-          typeof parsed.sleepScore === 'number' && parsed.sleepScore > 0
-            ? Math.min(100, Math.round(parsed.sleepScore))
-            : undefined;
+          rawSleepScore !== undefined ? Math.min(100, Math.round(rawSleepScore)) : undefined;
         const sleepHours =
-          typeof parsed.sleepHours === 'number' && parsed.sleepHours > 0
-            ? Math.round(parsed.sleepHours * 10) / 10
-            : undefined;
+          rawSleepHours !== undefined ? Math.round(rawSleepHours * 10) / 10 : undefined;
 
         const fieldsDetected: string[] = [];
         if (durationMin !== undefined && durationMin > 0) fieldsDetected.push(`${durationMin} min`);
@@ -829,9 +830,9 @@ export async function parseMovingLifeFile(
   const apiKey = getEffectiveGeminiKey();
 
   if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-    onProgress?.('Analizando Informe MovingLife con Google Gemini Vision IA...');
+    onProgress?.('Optimizando y analizando Informe MovingLife con Gemini Vision IA...');
     try {
-      const { base64, mimeType } = await fileToBase64(file);
+      const { base64, mimeType } = await compressImageFileToBase64(file, 1280);
       const rawJson = await callGeminiVisionJSON(
         apiKey,
         `Analiza esta fotografía o captura del "Informe de análisis de composición corporal" de báscula de 8 electrodos (MovingLife / Camry) de Cristopher.

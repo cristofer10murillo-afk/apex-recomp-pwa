@@ -170,6 +170,23 @@ async function callGeminiWithFallback(
       res = await doFetch(buildBody(false));
     }
     if (res && res.ok) return res;
+    // If a stale/depleted client-side key fails auth/billing, fall back to Netlify proxy
+    if (
+      !useProxy &&
+      res &&
+      (res.status === 400 || res.status === 401 || res.status === 402 || res.status === 403)
+    ) {
+      try {
+        const proxyRes = await fetch('/.netlify/functions/gemini', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: candidate.model, payload: buildBody(false) }),
+        });
+        if (proxyRes.ok) return proxyRes;
+      } catch {
+        // ignore proxy fallback network error
+      }
+    }
     if (useProxy && (!res || res.status === 404 || res.status === 503)) {
       return res;
     }
@@ -260,7 +277,8 @@ export async function testGeminiApiKey(
 }
 
 export function compressImageFileToBase64(
-  file: File
+  file: File,
+  maxDim: number = 1280
 ): Promise<{ previewUrl: string; base64: string; mimeType: string }> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -270,13 +288,13 @@ export function compressImageFileToBase64(
       img.onload = () => {
         let width = img.width;
         let height = img.height;
-        if (width > 960 || height > 960) {
+        if (width > maxDim || height > maxDim) {
           if (width > height) {
-            height = Math.round((height * 960) / width);
-            width = 960;
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
           } else {
-            width = Math.round((width * 960) / height);
-            height = 960;
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
           }
         }
         const canvas = document.createElement('canvas');
