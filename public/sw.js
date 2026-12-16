@@ -1,4 +1,4 @@
-const CACHE_NAME = 'apex-recomp-v16-day-nav-insanity-fix';
+const CACHE_NAME = 'apex-recomp-v17-gemini-vision-diag';
 const SHARE_DB_NAME = 'ApexSharedInbox';
 const SHARE_STORE_NAME = 'pending';
 

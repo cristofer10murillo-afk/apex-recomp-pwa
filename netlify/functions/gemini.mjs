@@ -1,8 +1,9 @@
 export default async (req) => {
-  const apiKey =
+  const rawKey =
     (typeof Netlify !== 'undefined' && Netlify.env ? Netlify.env.get('GEMINI_API_KEY') : '') ||
     process.env.GEMINI_API_KEY ||
     '';
+  const apiKey = rawKey.trim().replace(/^["']|["']$/g, '').trim();
 
   if (req.method === 'GET') {
     return Response.json({ configured: Boolean(apiKey) });

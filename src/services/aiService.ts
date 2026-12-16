@@ -53,20 +53,19 @@ interface GeminiModelCandidate {
 }
 
 const VISION_MODELS: GeminiModelCandidate[] = [
+  { model: 'gemini-2.5-flash', thinkingLevel: 'MINIMAL' },
+  { model: 'gemini-2.5-flash-lite' },
   { model: 'gemini-3-flash-preview', thinkingLevel: 'MINIMAL' },
   { model: 'gemini-flash-lite-latest', thinkingLevel: 'MINIMAL' },
-  { model: 'gemini-3.5-flash', thinkingLevel: 'MINIMAL' },
   { model: 'gemini-flash-latest' },
-  { model: 'gemini-3.5-flash-lite' },
-  { model: 'gemini-3.1-flash-lite' },
 ];
 
 const TEXT_MODELS: GeminiModelCandidate[] = [
+  { model: 'gemini-2.5-flash-lite' },
+  { model: 'gemini-2.5-flash', thinkingLevel: 'MINIMAL' },
   { model: 'gemini-flash-lite-latest', thinkingLevel: 'MINIMAL' },
   { model: 'gemini-3-flash-preview', thinkingLevel: 'MINIMAL' },
   { model: 'gemini-flash-latest' },
-  { model: 'gemini-3.5-flash-lite' },
-  { model: 'gemini-3.1-flash-lite' },
 ];
 
 interface GeminiPart {
@@ -1094,6 +1093,8 @@ export async function analyzeMealPhotoWithGemini(
   const consumed = state.nutrition.loggedMeals.reduce((acc, m) => acc + m.calories, 0);
   const remaining = Math.max(0, targetKcal - consumed);
 
+  let apiErrorReason: string | undefined;
+
   if (base64Data) {
     try {
       let prompt = `Eres un nutricionista deportivo clínico experto en visión artificial, fotogrametría de alimentos, base de datos USDA FoodData Central y cocina latinoamericana / de Costa Rica (gallo pinto, casado, salchichón, natilla, huevo frito, plátano maduro, tortillas).
@@ -1216,13 +1217,37 @@ Devuelve ÚNICAMENTE un objeto JSON válido con la siguiente estructura exacta (
             visionUnavailable: false,
           };
         }
+      } else if (res && !res.ok) {
+        const errBody = await res.text().catch(() => '');
+        if (
+          res.status === 400 ||
+          res.status === 401 ||
+          res.status === 403 ||
+          errBody.includes('API key') ||
+          errBody.includes('INVALID_ARGUMENT')
+        ) {
+          apiErrorReason =
+            'La clave de Google Gemini API configurada en Netlify o en la app no es válida o fue revocada. Genera una nueva en Google AI Studio (aistudio.google.com/apikey) y pégala en Nutrición → + Registrar → Conectar Clave Gemini (o actualiza GEMINI_API_KEY en Netlify).';
+        } else if (res.status === 503) {
+          apiErrorReason =
+            'El servidor de Netlify no tiene configurada la variable GEMINI_API_KEY. Pega tu clave de Google AI Studio en Nutrición → + Registrar → Conectar Clave Gemini.';
+        } else if (res.status === 429) {
+          apiErrorReason =
+            'Se alcanzó temporalmente el límite de consultas gratuitas de Google Gemini. Espera unos segundos e intenta de nuevo, o escribe abajo qué tiene tu plato.';
+        }
       }
     } catch {
       // fallback below
     }
   }
 
-  return fallbackVisionEstimator(optionalNote, remaining, correctionText, previousResult);
+  return fallbackVisionEstimator(
+    optionalNote,
+    remaining,
+    correctionText,
+    previousResult,
+    apiErrorReason
+  );
 }
 
 function stripAccents(input: string): string {
@@ -1248,7 +1273,8 @@ export function fallbackVisionEstimator(
   optionalNote: string,
   remainingKcal: number,
   correctionText?: string,
-  previousResult?: MealPhotoAIResult | null
+  previousResult?: MealPhotoAIResult | null,
+  apiErrorReason?: string
 ): MealPhotoAIResult {
   const cleanNote = optionalNote.trim();
   const cleanCorrection = correctionText?.trim() || '';
@@ -1260,9 +1286,12 @@ export function fallbackVisionEstimator(
       proteinG: 0,
       carbsG: 0,
       fatG: 0,
-      portionDetails: 'Sin conexión a Gemini Vision en este intento',
+      portionDetails: apiErrorReason
+        ? 'Clave Gemini API inválida o no configurada'
+        : 'Sin conexión a Gemini Vision en este intento',
       detectedIngredients: [],
       coachRecommendation:
+        apiErrorReason ||
         'No se recibió respuesta de Gemini Vision en este momento (saturación temporal o señal débil). Pulsa "Reintentar Foto IA" o escribe abajo qué tiene tu plato (ej: "1 huevo frito, gallopinto y 4 rodajas de salchichón") para calcularlo al instante con precisión clínica.',
       recommendedTag: previousResult?.recommendedTag || 'Comida Fuerte',
       source: 'apex-smart-estimator',
