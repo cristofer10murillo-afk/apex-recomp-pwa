@@ -53,19 +53,22 @@ interface GeminiModelCandidate {
 }
 
 const VISION_MODELS: GeminiModelCandidate[] = [
-  { model: 'gemini-2.5-flash', thinkingLevel: 'MINIMAL' },
-  { model: 'gemini-2.5-flash-lite' },
   { model: 'gemini-3-flash-preview', thinkingLevel: 'MINIMAL' },
+  { model: 'gemini-3.8-flash', thinkingLevel: 'MINIMAL' },
   { model: 'gemini-flash-lite-latest', thinkingLevel: 'MINIMAL' },
+  { model: 'gemini-3.5-flash', thinkingLevel: 'MINIMAL' },
   { model: 'gemini-flash-latest' },
+  { model: 'gemini-3.5-flash-lite' },
+  { model: 'gemini-3.1-flash-lite' },
 ];
 
 const TEXT_MODELS: GeminiModelCandidate[] = [
-  { model: 'gemini-2.5-flash-lite' },
-  { model: 'gemini-2.5-flash', thinkingLevel: 'MINIMAL' },
   { model: 'gemini-flash-lite-latest', thinkingLevel: 'MINIMAL' },
   { model: 'gemini-3-flash-preview', thinkingLevel: 'MINIMAL' },
+  { model: 'gemini-3.8-flash', thinkingLevel: 'MINIMAL' },
   { model: 'gemini-flash-latest' },
+  { model: 'gemini-3.5-flash-lite' },
+  { model: 'gemini-3.1-flash-lite' },
 ];
 
 interface GeminiPart {

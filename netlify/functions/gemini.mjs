@@ -1,12 +1,23 @@
+import { GoogleGenAI } from '@google/genai';
+
 export default async (req) => {
   const rawKey =
     (typeof Netlify !== 'undefined' && Netlify.env ? Netlify.env.get('GEMINI_API_KEY') : '') ||
     process.env.GEMINI_API_KEY ||
     '';
   const apiKey = rawKey.trim().replace(/^["']|["']$/g, '').trim();
+  const baseUrl =
+    (typeof Netlify !== 'undefined' && Netlify.env
+      ? Netlify.env.get('GOOGLE_GEMINI_BASE_URL')
+      : '') ||
+    process.env.GOOGLE_GEMINI_BASE_URL ||
+    '';
 
   if (req.method === 'GET') {
-    return Response.json({ configured: Boolean(apiKey) });
+    return Response.json({
+      configured: Boolean(apiKey),
+      gateway: Boolean(baseUrl),
+    });
   }
 
   if (req.method !== 'POST') {
@@ -34,24 +45,29 @@ export default async (req) => {
     return Response.json({ error: 'Invalid model or payload' }, { status: 400 });
   }
 
-  const upstreamUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model
-  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
   try {
-    const upstreamRes = await fetch(upstreamUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+    // Official @google/genai SDK automatically uses GEMINI_API_KEY + GOOGLE_GEMINI_BASE_URL (Netlify AI Gateway)
+    const genAI = new GoogleGenAI({});
+    const config = {
+      ...(payload.generationConfig || {}),
+      ...(payload.systemInstruction ? { systemInstruction: payload.systemInstruction } : {}),
+    };
+
+    const result = await genAI.models.generateContent({
+      model,
+      contents: payload.contents,
+      ...(Object.keys(config).length > 0 ? { config } : {}),
     });
-    const text = await upstreamRes.text();
-    return new Response(text, {
-      status: upstreamRes.status,
-      headers: {
-        'Content-Type': upstreamRes.headers.get('content-type') || 'application/json',
-      },
-    });
-  } catch {
-    return Response.json({ error: 'Upstream Gemini request failed' }, { status: 502 });
+
+    const candidates =
+      Array.isArray(result?.candidates) && result.candidates.length > 0
+        ? result.candidates
+        : [{ content: { parts: [{ text: result?.text || '' }] } }];
+
+    return Response.json({ candidates });
+  } catch (err) {
+    const status = typeof err?.status === 'number' ? err.status : 502;
+    const message = err instanceof Error ? err.message : 'Upstream Gemini request failed';
+    return Response.json({ error: { code: status, message } }, { status });
   }
 };
