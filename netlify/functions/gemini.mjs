@@ -46,8 +46,8 @@ export default async (req) => {
   }
 
   try {
-    // Official @google/genai SDK automatically uses GEMINI_API_KEY + GOOGLE_GEMINI_BASE_URL (Netlify AI Gateway)
-    const genAI = new GoogleGenAI({});
+    // Official @google/genai SDK: use Gateway defaults when GOOGLE_GEMINI_BASE_URL is set, otherwise v1beta for preview/latest models
+    const genAI = new GoogleGenAI(baseUrl ? {} : { apiKey, apiVersion: 'v1beta' });
     const config = {
       ...(payload.generationConfig || {}),
       ...(payload.systemInstruction ? { systemInstruction: payload.systemInstruction } : {}),
